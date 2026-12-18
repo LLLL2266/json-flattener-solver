@@ -8,121 +8,138 @@ const files = readdirSync(inputDir).filter(f => f.endsWith('.in'));
 if (files.length === 0) process.exit(0);
 const stem = files[0].slice(0, -3);
 
-const rawInput = readFileSync(join(inputDir, files[0]), 'utf8');
-const data = JSON.parse(rawInput);
+const inputData = readFileSync(join(inputDir, `${stem}.in`), 'utf8');
+const rows = JSON.parse(inputData);
 
-if (!Array.isArray(data)) {
-  writeFileSync(join(outputDir, stem + '.out'), '\n');
+if (!Array.isArray(rows)) {
+  writeFileSync(join(outputDir, `${stem}.out`), '\n');
   process.exit(0);
 }
 
 const cols = Object.create(null);
-const rows = new Array(data.length);
-const quoteRegex = /[",\n\r]/;
+const allFlatRows = [];
+const QUOTE_REGEX = /[,\n\r"]/;
 
-function escapeCell(v) {
-  if (v === null || v === undefined) return '';
-  if (typeof v === 'string') {
-    if (quoteRegex.test(v)) {
-      return '"' + v.replaceAll('"', '""') + '"';
-    }
-    return v;
-  }
-  if (Array.isArray(v)) {
-    const s = JSON.stringify(v);
-    if (quoteRegex.test(s)) {
-      return '"' + s.replaceAll('"', '""') + '"';
-    }
-    return s;
-  }
-  return '' + v;
-}
-
-function walk(obj, prefix, flat) {
-  for (const k in obj) {
-    const val = obj[k];
-    const name = prefix ? prefix + '.' + k : k;
-    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
-      walk(val, name, flat);
-    } else {
-      cols[name] = 1;
-      flat.push(name, escapeCell(val));
-    }
-  }
-}
-
-for (let i = 0; i < data.length; i++) {
-  const row = data[i];
+for (let i = 0; i < rows.length; i++) {
+  const row = rows[i];
   const flat = [];
-  if (row !== null && typeof row === 'object' && !Array.isArray(row)) {
-    walk(row, '', flat);
+  if (row && typeof row === 'object' && !Array.isArray(row)) {
+    const stackKeys = [''];
+    const stackObj = [row];
+    const stackIter = [Object.keys(row)];
+    const stackIdx = [0];
+    let depth = 0;
+
+    while (depth >= 0) {
+      const keys = stackIter[depth];
+      const idx = stackIdx[depth];
+      if (idx < keys.length) {
+        const key = keys[idx];
+        stackIdx[depth] = idx + 1;
+        const val = stackObj[depth][key];
+        const prefix = stackKeys[depth];
+        const fullKey = prefix ? prefix + '.' + key : key;
+
+        if (val !== null && typeof val === 'object') {
+          if (Array.isArray(val)) {
+            const s = JSON.stringify(val);
+            const cell = QUOTE_REGEX.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+            flat.push(fullKey, cell);
+            cols[fullKey] = 1;
+          } else {
+            const nextKeys = Object.keys(val);
+            if (nextKeys.length > 0) {
+              depth++;
+              stackKeys[depth] = fullKey;
+              stackObj[depth] = val;
+              stackIter[depth] = nextKeys;
+              stackIdx[depth] = 0;
+            }
+          }
+        } else if (val === null || val === undefined) {
+          flat.push(fullKey, '');
+          cols[fullKey] = 1;
+        } else {
+          let cell;
+          if (typeof val === 'string') {
+            cell = QUOTE_REGEX.test(val) ? '"' + val.replaceAll('"', '""') + '"' : val;
+          } else {
+            cell = '' + val;
+          }
+          flat.push(fullKey, cell);
+          cols[fullKey] = 1;
+        }
+      } else {
+        depth--;
+      }
+    }
   }
-  rows[i] = flat;
+  allFlatRows.push(flat);
 }
 
 const names = Object.keys(cols).sort();
-const nameMap = Object.create(null);
-for (let i = 0; i < names.length; i++) {
-  nameMap[names[i]] = i;
+const numCols = names.length;
+
+const nameToIdx = Object.create(null);
+for (let i = 0; i < numCols; i++) {
+  nameToIdx[names[i]] = i;
 }
 
-const numCols = names.length;
-const commaRuns = new Array(numCols + 2);
-for (let i = 0; i <= numCols + 1; i++) {
+const commaRuns = new Array(numCols + 1);
+for (let i = 0; i <= numCols; i++) {
   commaRuns[i] = ','.repeat(i);
 }
 
-const escapedNames = new Array(numCols);
-for (let i = 0; i < numCols; i++) {
-  const n = names[i];
-  escapedNames[i] = quoteRegex.test(n) ? '"' + n.replaceAll('"', '""') + '"' : n;
-}
+const headerLine = (numCols === 0 ? '' : names.map(n => (QUOTE_REGEX.test(n) ? '"' + n.replaceAll('"', '""') + '"' : n)).join(',')) + '\n';
 
-let out = numCols === 0 ? '\n'.repeat(data.length + 1) : escapedNames.join(',') + '\n';
+let out = headerLine;
 
-if (numCols > 0) {
-  for (let i = 0; i < data.length; i++) {
-    const flat = rows[i];
+if (numCols === 0) {
+  for (let r = 0; r < allFlatRows.length; r++) {
+    out += '\n';
+  }
+} else {
+  for (let r = 0; r < allFlatRows.length; r++) {
+    const flat = allFlatRows[r];
     const len = flat.length;
     if (len === 0) {
-      out += commaRuns[numCols] + '\n';
+      out += commaRuns[numCols - 1] + '\n';
       continue;
     }
 
-    const pairCount = len >> 1;
-    const indices = new Int32Array(pairCount);
-    const cells = new Array(pairCount);
-
-    for (let j = 0, p = 0; j < len; j += 2, p++) {
-      indices[p] = nameMap[flat[j]];
-      cells[p] = flat[j + 1];
-    }
-
-    for (let j = 1; j < pairCount; j++) {
-      const curIdx = indices[j];
-      const curCell = cells[j];
-      let k = j - 1;
-      while (k >= 0 && indices[k] > curIdx) {
-        indices[k + 1] = indices[k];
-        cells[k + 1] = cells[k];
-        k--;
+    const pairs = [];
+    for (let j = 0; j < len; j += 2) {
+      const idx = nameToIdx[flat[j]];
+      if (idx !== undefined) {
+        pairs.push({ idx, cell: flat[j + 1] });
       }
-      indices[k + 1] = curIdx;
-      cells[k + 1] = curCell;
     }
+
+    pairs.sort((a, b) => a.idx - b.idx);
 
     let line = '';
     let lastIdx = -1;
-    for (let j = 0; j < pairCount; j++) {
-      const idx = indices[j];
-      const gap = idx - lastIdx - 1;
-      line += commaRuns[gap] + cells[j];
+    const pLen = pairs.length;
+    for (let k = 0; k < pLen; k++) {
+      const p = pairs[k];
+      const idx = p.idx;
+      const cell = p.cell;
+      const diff = idx - lastIdx;
+      if (diff > 1) {
+        line += commaRuns[diff - 1];
+      } else if (lastIdx !== -1) {
+        line += ',';
+      }
+      line += cell;
       lastIdx = idx;
     }
-    line += commaRuns[numCols - 1 - lastIdx] + '\n';
-    out += line;
+    const tailDiff = numCols - 1 - lastIdx;
+    if (tailDiff > 0) {
+      line += commaRuns[tailDiff];
+    }
+    out += line + '\n';
   }
 }
 
-writeFileSync(join(outputDir, stem + '.out'), out);
+writeFileSync(join(outputDir, `${stem}.out`), out);
 SESSION_DONE
